@@ -1817,6 +1817,30 @@ int main(void)
     P.countdown = 0;
     EXPECT(B(0x10, 0x02), B(0x50, 0x02));
 
+#if TEST_ROLLBACK
+    /* F002 while the worker is still busy (after a timed-out confirm): answers 0x22, not 0x72, so the client retries;
+     * once the running state is VALID, F002 still answers positive immediately even while the worker is busy. */
+    P.st = (udsota_status_t){.running_slot = 1, .boot_slot = 1, .running_state = UDSOTA_IMG_PENDING_VERIFY};
+    boot();
+    EXPECT(B(0x10, 0x03), B(0x50, 0x03));
+    P.hang = true;
+    EXPECT(B(0x31, 0x01, 0xF0, 0x02), B(0x7F, 0x31, 0x72));
+    EXPECT(B(0x22, 0xF1, 0x86), B(0x62, 0xF1, 0x86, 0x01));
+    EXPECT(B(0x10, 0x03), B(0x50, 0x03));
+    {
+        const int confirms = P.confirms;
+        EXPECT(B(0x31, 0x01, 0xF0, 0x02), B(0x7F, 0x31, 0x22));
+        CHECK(P.confirms == confirms && udsota_busy());
+        P.st.running_state = UDSOTA_IMG_VALID;
+        EXPECT(B(0x31, 0x01, 0xF0, 0x02), B(0x71, 0x01, 0xF0, 0x02));
+        CHECK(P.confirms == confirms);
+    }
+    P.hang = false;
+    P.countdown = 0;
+    CHECK(!udsota_busy());
+    P.st = (udsota_status_t){.running_slot = 0, .boot_slot = 0, .running_state = UDSOTA_IMG_VALID};
+#endif
+
     /* S3: a session with no 10 or 3E ends after 5.1 s. */
     boot();
     EXPECT(B(0x10, 0x03), B(0x50, 0x03));
@@ -2020,6 +2044,47 @@ int main(void)
     P.expect = img;
     P.expect_len = sizeof img;
     s_no_keys = false;
+
+    /* Bad HMAC key length or empty label: security stays on (27 does not fall through to the app), no HMAC runs,
+     * and sendKey answers 0x22 (unusable keys: nothing unlocks). */
+    {
+        static const uint8_t long_master[33] = {1, 2, 3, 4};
+        const struct {
+            const char    *label;
+            const uint8_t *master;
+            size_t         len;
+        } bad_hmac[] = {
+            {k_label, k_master, 0u},
+            {k_label, k_master, 16u},
+            {k_label, long_master, sizeof long_master},
+            {"", k_master, sizeof k_master},
+        };
+        for (size_t i = 0; i < sizeof bad_hmac / sizeof bad_hmac[0]; i++) {
+            udsota_test_reboot();
+            ISOTPMockReset();
+            const ISOTPMockArgs_t sa = {.sa_phys = SERVER, .ta_phys = TESTER};
+            const ISOTPMockArgs_t ta = {.sa_phys = TESTER, .ta_phys = SERVER};
+            UDSTp_t *server_tp = ISOTPMockNew("server", &sa);
+            s_tester = ISOTPMockNew("tester", &ta);
+            assert(UDSServerInit(&s_srv) == UDS_OK);
+            s_srv.tp = server_tp;
+            s_srv.fn = app_fn;
+            s_srv.p2_ms = 5;
+            const int hmacs = P.psa_calls[PSA_HMAC], app_27 = s_app_27;
+            const udsota_cfg_t cfg = {.key_label = bad_hmac[i].label, .key_master = bad_hmac[i].master,
+                                      .key_master_len = bad_hmac[i].len, .progress = on_progress, .ctx = &s_ctx};
+            assert(udsota_init(&cfg) == 0);
+            memset(&s_prog, 0, sizeof s_prog);
+            g_now += 1500u;
+            EXPECT(B(0x10, 0x03), B(0x50, 0x03));
+            uint8_t req[2 + 16] = {0x27, 0x01}, seed[64];
+            CHECK(xfer(req, 2, seed, sizeof seed) == 18 && seed[0] == 0x67 && seed[1] == 0x01);
+            req[1] = 0x02;
+            CHECK(xfer(req, sizeof req, resp, sizeof resp) == 3 && resp[0] == 0x7F && resp[1] == 0x27 &&
+                  resp[2] == 0x22);
+            CHECK(P.psa_calls[PSA_HMAC] == hmacs && s_app_27 == app_27 && s_srv.securityLevel == 0);
+        }
+    }
 
     /* A corrupt and a short compressed stream each end BAD_STREAM, the corrupt one at its 36 (0x31) and the short one
      * at the 37 (0x72), and neither image is verified: FF01 is out of sequence and the platform's end never runs. */

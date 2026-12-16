@@ -146,20 +146,21 @@ class Uds:
     # monitor counts the wait as a request of ours.
     def await_answer(self, service, window_s, busy_ends=False, stale=None, pending_s=P2_STAR_S):
         sid = service.request_id()
-        timeout = window_s
-        while True:
-            frame = self.listen(timeout)
+        deadline = self.clock() + window_s
+        while (left := deadline - self.clock()) > 0:
+            frame = self.listen(left)
             if frame is None:
                 return None
             if len(frame) >= 3 and frame[0] == 0x7F and frame[1] == sid:
                 if frame[2] == NRC_PENDING:
-                    timeout = pending_s
+                    deadline = self.clock() + pending_s
                     continue
                 if frame[2] != NRC_BUSY or busy_ends:
                     self.settled(sid)
                     raise Nrc(sid, frame[2])
             elif len(frame) >= 1 and frame[0] == sid | 0x40 and not (stale is not None and stale(bytes(frame[1:]))):
                 return bytes(frame[1:])
+        return None
 
     # Pass over every frame that comes until settle_s passes with none, or max_s in all: answers still on their way
     # to earlier sends, which the next request must not take for its own, nor reach the server while it still sends

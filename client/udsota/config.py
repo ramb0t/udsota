@@ -5,6 +5,7 @@ product-specific comes from the profile's [dids] and [config]."""
 import hashlib
 
 from .errors import NoResponse, Nrc, Refused, SecondTester, ToolError, UpdateFailed
+from .profile import BLOB_MAX
 from .update import device_keys, enter_extended, read_record, wait_for_boot
 from .wire import DECODE, NRC_CONDITIONS, NRC_NOT_SUPPORTED, NRC_OUT_OF_RANGE, NRC_SEQUENCE
 
@@ -20,7 +21,7 @@ def writable_keys(profile):
 
 
 # text as entry's wire bytes: u8 and u16 as an integer (decimal or 0x hex) in min..max, big-endian; blob as hex digits,
-# exactly len bytes when the entry has a len.
+# at most BLOB_MAX bytes, and exactly len bytes when the entry has a len.
 def encode_value(entry, text):
     if entry.type == "blob":
         try:
@@ -31,6 +32,8 @@ def encode_value(entry, text):
             raise Refused("%s takes hex bytes, e.g. 0a1b; got %r" % (entry.name, text))
         if entry.len is not None and len(data) != entry.len:
             raise Refused("%s takes %d bytes; got %d" % (entry.name, entry.len, len(data)))
+        if len(data) > BLOB_MAX:
+            raise Refused("%s is %d bytes; a blob holds at most %d" % (entry.name, len(data), BLOB_MAX))
         return data
     try:
         v = int(text, 0)

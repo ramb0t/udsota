@@ -47,8 +47,9 @@
 /* The enables' reset values: SRAM and FLITF clocked, nothing else [RM0008 p145, p146, p148]. */
 #define F1_AHBENR_RESET 0x00000014u
 
-/* Every reset bit the device header names except BKPRST and PWRRST, so the keep words survive [stm32f105xc.h:1548-1656;
-   RM0008 p141-142]. A name the header lacks is 0, so another F1 part builds. */
+/* Every APB1 and APB2 peripheral reset bit the F105 header names except BKPRST and PWRRST, so the keep words survive
+   [stm32f105xc.h:1548-1656; RM0008 p141-142]; AHBRSTR (OTG FS) is left untouched since the bootloader never clocks it.
+   A name another F1 header lacks is 0, so it still builds. */
 #ifndef RCC_APB2RSTR_AFIORST
 #define RCC_APB2RSTR_AFIORST 0u
 #endif

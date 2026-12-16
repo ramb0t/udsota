@@ -16,7 +16,7 @@ udsota answers the requests of an update. iso14229 frames every request and answ
 | 27 | with keys set, 01/02 in extended and 03/04 in programming; a requestSeed with no data, and a sendKey of exactly 16 bytes (HMAC) or 64 (ECDSA). Other levels, and every 27 without keys, are the app's | extended, programming | – |
 | 31 | 01 startRoutine on FF01, F000, F001 and F002; every other RID is the app's | per routine | per routine |
 | 34 | to address 0: DFI 00 (the image), 10 (raw DEFLATE, RFC 1951) or, where the unit serves [delta downloads](#delta-downloads), 30 (a patch from the running image, as raw DEFLATE), an ALFID whose nibbles are each 1–4 (the client sends 44), 0 < memorySize ≤ the slot, memorySize being the image's size in every case; answers `74 20 0F FF`. A 34 to any other address is the app's | programming | programming |
-| 36 | in udsota's download: the block counter from 01, wrapping FF to 00, and 1 to 4093 data bytes | programming | programming |
+| 36 | in udsota's download: the block counter from 01, wrapping FF to 00, and 1 to 4093 data bytes (for DFI 10 or 30, the first 36 is also capped at `memorySize`, since iso14229 checks block 1 before udsota raises its transfer limit) | programming | programming |
 | 37 | in udsota's download, with no data: once every announced byte has arrived, or after DFI 10 or 30 once the stream has ended at exactly memorySize bytes of image | programming | programming |
 | 3E | 00, or 80 with no answer; iso14229 answers it and restarts S3 | any | – |
 
@@ -81,12 +81,12 @@ Those udsota sends; the app's own services send theirs.
 |---|---|
 | 0x12 | 31 02 or 03 on udsota's RIDs |
 | 0x13 | a requestSeed with data, a sendKey of the wrong length (the seed stays), an option record on udsota's RIDs, a 36 with no data or over 4093, a 37 with data |
-| 0x22 | 10 02 or 34 while the slots are unsettled (an activated image waiting for its restart, a running image still pending verify, or a unit running its factory app), a flash job runs or a download is open; 11 01, 27 or F001 while a flash job runs; 27 when no seed can be drawn or no key checked (keys unusable, or the app holds the PSA lock past 40 ms); a 34 with no inactive slot (F1F1 12) or no memory for the inflater or a delta's patch state (F1F1 14); F002 when the running image is not the boot image, or is neither valid nor pending verify; the gate's choice |
+| 0x22 | 10 02 or 34 while the slots are unsettled (an activated image waiting for its restart, a running image still pending verify, or a unit running its factory app), a flash job runs or a download is open; 11 01, 27, F001 or F002 while a flash job runs; 27 when no seed can be drawn or no key checked (keys unusable, or the app holds the PSA lock past 40 ms); a 34 with no inactive slot (F1F1 12) or no memory for the inflater or a delta's patch state (F1F1 14); F002 when the running image is not the boot image, or is neither valid nor pending verify; the gate's choice |
 | 0x24 | a sendKey with no live seed (none, another level's, or older than 30 s), a 37 before every byte of a DFI 00 download (which ends it), FF01 with no finished download, F001 before a passing FF01 |
 | 0x31 | a 34 with another DFI (DFI 20 always, DFI 30 where the unit serves no delta), size 0 or past the slot, or for a bare image a size that is not a multiple of 4 or ends before its header; a first block the [image rules](#reasons) refuse; a DEFLATE block that is corrupt or inflates past memorySize; a delta block whose patch is for another base (F1F1 15) or is corrupt (F1F1 13); one of udsota's RIDs in the wrong non-default session |
 | 0x33 | 11 01 locked; 34, 36, 37, FF01, F000 or F001 without level 03 |
 | 0x35 | a wrong key |
-| 0x71 | a 36 past memorySize, or after DFI 10 or 30 past `UDSOTA_DL_Z_BOUND` of it (an eighth plus 1024 bytes over); the download ends |
+| 0x71 | a 36 past memorySize, or after DFI 10 or 30 past `UDSOTA_DL_Z_BOUND` of it (an eighth plus 1024 bytes over), or a first coded 36 past memorySize (only possible for images under 4093 bytes); the download ends |
 | 0x72 | a failed erase, write, activate or confirm, a DEFLATE or delta 37 that fails (F1F1 names why), or a flash job past 90 s, which also ends the session |
 | 0x78 | a flash job still running: a 36's write, a DEFLATE or delta 37, FF01, F001 or F002 |
 | 0x7E | a 27 level that belongs to the other session |
@@ -165,7 +165,7 @@ A unit's bootloader cannot be updated with its app, so the header keeps to these
 
 With keys set, 27 01/02 unlocks 11 01 in the extended session, and 27 03/04 unlocks 34, 36, 37, FF01, F000, F001 and 11 01 in the programming session. ConfirmImage needs no key. Each 16-byte seed takes one sendKey of the right length, right or wrong. Below, `level` is the requestSeed sub-function (01 or 03) and `device_id` the bytes F18C returns.
 
-In the ECDSA mode (`cfg.key_pubkey`, a 65-byte 04 ‖ X ‖ Y P-256 point) the key is a 64-byte signature, r ‖ s with 32 big-endian bytes each, over SHA-256("udsota-27-ecdsa-v1" ‖ seed ‖ level ‖ id_len ‖ device_id), where `id_len` is one byte. In the HMAC mode (`cfg.key_label` and `cfg.key_master`) the key is the first 16 bytes of HMAC-SHA256(K_dev, seed ‖ level ‖ device_id), where K_dev = HMAC-SHA256(key_master, key_label ‖ device_id).
+In the ECDSA mode (`cfg.key_pubkey`, a 65-byte 04 ‖ X ‖ Y P-256 point) the key is a 64-byte signature, r ‖ s with 32 big-endian bytes each, over SHA-256("udsota-27-ecdsa-v1" ‖ seed ‖ level ‖ id_len ‖ device_id), where `id_len` is one byte. In the HMAC mode (`cfg.key_label`, 1–32 bytes, and a 32-byte `cfg.key_master`) the key is the first 16 bytes of HMAC-SHA256(K_dev, seed ‖ level ‖ device_id), where K_dev = HMAC-SHA256(key_master, key_label ‖ device_id).
 
 ## Flashing without the client
 

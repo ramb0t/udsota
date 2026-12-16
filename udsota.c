@@ -44,6 +44,7 @@ _Static_assert(sizeof(tinfl_decompressor) == 10992u && TINFL_LZ_DICT_SIZE == 327
 /* ==== 1. Limits and state ==== */
 
 #define KEY_LOCK_MS     40u        /* 0x27's wait for the PSA lock: an app that holds it longer gets 0x22 */
+#define KEY_MASTER_LEN  32u        /* HMAC mode's master key length, matching client/udsota/keys.py */
 #define LABEL_MAX       32u
 #define BUF_LEN         4096u
 #define JOB_CAP_MS      90000u     /* the longest udsota holds a session for its own flash job */
@@ -581,7 +582,7 @@ static void derive_device_key(const udsota_cfg_t *cfg)
 {
     uint8_t msg[LABEL_MAX + UDSOTA_KEYS_ID_MAX];
     const size_t ln = strnlen(cfg->key_label, LABEL_MAX + 1u);
-    if (ln <= LABEL_MAX && udsota_psa_lock(UDSOTA_PSA_WAIT_FOREVER)) {
+    if (ln >= 1u && ln <= LABEL_MAX && udsota_psa_lock(UDSOTA_PSA_WAIT_FOREVER)) {
         memcpy(msg, cfg->key_label, ln);
         memcpy(&msg[ln], U.devid, U.devid_len);
         U.key_ok = udsota_plat_hmac(cfg->key_master, cfg->key_master_len, msg, ln + U.devid_len, U.device_key);
@@ -604,7 +605,8 @@ static void keys_init(const udsota_cfg_t *cfg)
             U.key_ok = udsota_plat_ecdsa_key(cfg->key_pubkey) == 0;
             udsota_psa_unlock();
         }
-    } else if (U.sec_on && cfg->key_label != NULL && cfg->key_master != NULL) {
+    } else if (U.sec_on && cfg->key_label != NULL && cfg->key_master != NULL &&
+               cfg->key_master_len == KEY_MASTER_LEN) {
         derive_device_key(cfg);
     }
     if (!U.sec_on) {
@@ -1051,7 +1053,7 @@ static int routine(const UDSServer_t *srv, uint8_t ctrl, uint16_t rid, size_t op
         if (st.running_state == UDSOTA_IMG_VALID || st.running_state == UDSOTA_IMG_UNDEFINED) {
             return 0;                                        /* confirmed already */
         }
-        if (st.running_state != UDSOTA_IMG_PENDING_VERIFY) {
+        if (st.running_state != UDSOTA_IMG_PENDING_VERIFY || worker_busy()) {
             return UDS_NRC_ConditionsNotCorrect;
         }
         return run_job(job_confirm, confirm_done, 0x31, status, status_len);

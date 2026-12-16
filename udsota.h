@@ -101,9 +101,9 @@ typedef struct {
     const uint8_t *key_pubkey;              /* 65 bytes: 04 || X || Y, P-256 */
     size_t         key_pubkey_len;
     /* HMAC: each device's key is HMAC-SHA256(key_master, key_label || device ID), so every image carries the master. */
-    const char    *key_label;
-    const uint8_t *key_master;
-    size_t         key_master_len;
+    const char    *key_label;               /* 1..32 bytes */
+    const uint8_t *key_master;              /* 32 raw bytes */
+    size_t         key_master_len;          /* must be 32 */
     const uint8_t *device_id;               /* F18C, and what the keys bind to; NULL = the base MAC */
     size_t         device_id_len;           /* 1..16 */
     const char    *product;                 /* the project name an image must carry; NULL = this image's own */

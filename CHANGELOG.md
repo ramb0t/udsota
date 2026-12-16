@@ -4,6 +4,17 @@ All notable changes to udsota. Versions follow semantic versioning; the wire pro
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking** for an app in HMAC mode whose `cfg.key_master_len` is not 32 or whose `cfg.key_label` is empty: `udsota_init` now leaves `0x27` keys unusable (security stays on and `sendKey` answers 0x22) instead of passing another length or an empty label to HMAC, matching the client's 32-byte master key and non-empty label rules (host tests only; not yet run on hardware).
+
+### Fixed
+
+- `udsota.c`: `ConfirmImage` (`31 01 F002`) now checks whether the flash worker is busy before queuing a job and answers 0x22 instead of 0x72, matching `10 02`, `34`, `11 01`, `27` and `F001` so the client retries. The check runs after the "confirmed already" return, so an image already valid still answers positive (host tests only; not yet run on hardware).
+- Client: `Uds.await_answer()` now tracks a deadline rather than resetting `window_s` on every ignored frame, so stray frames cannot hold the wait open past `window_s`; `0x78` extends the deadline by `pending_s` as before.
+- Client: `config set` refuses a variable-length `blob` value past 4092 bytes (`BLOB_MAX`) before opening the bus (exit 2), matching `[dids]` `len`'s bound.
+- Docs: [docs/wire.md](docs/wire.md) and [docs/iso14229.md](docs/iso14229.md) document the first-block `memorySize` cap on coded downloads (images under 4093 bytes), and `boot/ports/stm32f1/udsota_port_stm32f1_start.c`'s reset-mask comment is scoped to APB1/APB2 (`AHBRSTR` untouched).
+
 ## [0.22.0] - 2026-11-24
 
 ### Added
