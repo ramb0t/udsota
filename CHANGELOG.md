@@ -4,6 +4,8 @@ All notable changes to udsota. Versions follow semantic versioning; the wire pro
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-16
+
 ### Changed
 
 - **Breaking** for an app in HMAC mode whose `cfg.key_master_len` is not 32 or whose `cfg.key_label` is empty: `udsota_init` now leaves `0x27` keys unusable (security stays on and `sendKey` answers 0x22) instead of passing another length or an empty label to HMAC, matching the client's 32-byte master key and non-empty label rules (host tests only; not yet run on hardware).
