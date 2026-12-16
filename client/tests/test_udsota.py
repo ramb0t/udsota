@@ -32,6 +32,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+from udsoncan import services
 from udsoncan.client import Client
 from udsoncan.connections import BaseConnection, IsoTPSocketConnection
 from udsoncan.exceptions import TimeoutException
@@ -2686,6 +2687,37 @@ def test_late_7e_then_the_requests_own_0x21_is_retried():
     assert d.log.count((0x31, wire.RID_CONFIRM)) == 2 and d.running_state == 3 and d.session == 3
 
 
+# Check await_answer counts against a deadline rather than resetting window_s on every stray frame, and that a 0x78
+# extends the deadline by pending_s.
+def test_await_answer_bounds_stray_frames_to_window():
+    class PacedConnection(TimedConnection):
+        def __init__(self, server, ft, step):
+            super().__init__(server, ft)
+            self.step, self.waits = step, []
+
+        def specific_wait_frame(self, timeout=None):
+            self.waits.append(timeout)
+            if self.queue:
+                self.ft.t += self.step
+                return self.queue.popleft()
+            return super().specific_wait_frame(timeout)
+
+    ft = FakeTime()
+    conn = PacedConnection(FakeServer(security=False), ft, step=0.04)
+    conn.queue.extend([b"\x7E\x00"] * 10)
+    client = Client(conn, config=transport.client_config())
+    client.open()
+    uds = Uds(client, sleep=ft.sleep, clock=ft.clock)
+    assert uds.await_answer(services.RoutineControl, 0.15) is None
+    assert conn.waits == pytest.approx([0.15, 0.11, 0.07, 0.03]) and len(conn.queue) == 6
+
+    conn.queue.clear()
+    conn.waits.clear()
+    conn.queue.extend([b"\x7E\x00", b"\x7F\x31\x78", b"\x7E\x00", b"\x71\x01\xF0\x02"])
+    assert uds.await_answer(services.RoutineControl, 0.10, pending_s=0.20) == b"\x01\xF0\x02"
+    assert conn.waits == pytest.approx([0.10, 0.06, 0.20, 0.16])
+
+
 # A FakeServer that never gets the first 3E request: no answer, no log, and no S3 restart.
 class LostKeepalive(FakeServer):
     # Drop the first 3E unserved; everything else as FakeServer.
@@ -3529,10 +3561,12 @@ def run_config_set(server, args, prof=C, master=MASTER, commit=True, reset=True)
 def test_parse_writes_encodes_each_type():
     writes = config.parse_writes(C, ["timeout_ms=0xBB8", "mode=2", "tag=0A1b"], commit=True, reset=True)
     assert [(e.name, v) for e, v in writes] == [("timeout_ms", b"\x0b\xb8"), ("mode", b"\x02"), ("tag", b"\x0a\x1b")]
+    max_blob = config.parse_writes(C, ["tag=" + "ab" * profile.BLOB_MAX], commit=False, reset=False)
+    assert max_blob[0][1] == b"\xab" * profile.BLOB_MAX
 
 
 # Check each bad argument is refused with its reason: an unknown, malformed or read-only name, a value that is no
-# integer, one outside the write range, bad hex, and a repeated name.
+# integer, one outside the write range, bad hex, an oversized blob, and a repeated name.
 @pytest.mark.parametrize("args,why", [
     (["nosuch=1"], "is not NAME=VALUE for a writable key"),
     (["mode"], "is not NAME=VALUE"),
@@ -3541,6 +3575,7 @@ def test_parse_writes_encodes_each_type():
     (["mode=3"], r"mode = 3 is outside 0\.\.2"),
     (["timeout_ms=999"], r"timeout_ms = 999 is outside 1000\.\.5000"),
     (["tag=0g"], "tag takes hex bytes"),
+    (["tag=" + "ab" * (profile.BLOB_MAX + 1)], "tag is 4093 bytes; a blob holds at most 4092"),
     (["mode=1", "mode=2"], "mode is given twice"),
 ])
 def test_parse_writes_refuses(args, why):
